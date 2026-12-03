@@ -14,21 +14,25 @@
 <section class="panel scanner-panel">
     <div class="scanner-icon">⌕</div>
     <h2>Scan medicine packaging</h2>
+    {% if ocr_available %}
     <p class="muted">The AI OCR module will read visible text such as the product name and expiry date.</p>
-    
-    <form method="POST" enctype="multipart/form-data" class="upload-box">
+    <form method="POST" enctype="multipart/form-data" class="upload-box" style="cursor:pointer;">
         <input type="file" name="medicine_image" accept="image/*" required id="imageInput">
         <small>Supports: JPG, PNG, WebP (Max 5MB)</small>
         <button type="submit" class="button primary" style="margin-top: 12px;">Scan Medicine</button>
     </form>
-    
+    {% else %}
+    <p class="muted">OCR is disabled on free hosting because EasyOCR needs too much memory.</p>
+    <div class="notice" style="margin-top:16px;">
+        <strong>Free hosting note:</strong> Use <a href="{{ url_for('medicines') }}">My medicines</a> to add details manually.
+        OCR works when you run the app locally with EasyOCR installed.
+    </div>
+    <a class="button primary" href="{{ url_for('medicines') }}" style="margin-top:16px;">Go to My medicines</a>
+    {% endif %}
+
     {% if uploaded_image %}
     <div class="scan-results" style="margin-top: 24px;">
         <h3>Scan Results</h3>
-        <div class="result-image" style="max-width: 100%; border-radius: 8px; border: 1px solid var(--line); margin-top: 12px;">
-            <img src="{{ url_for('static', filename='uploads/' + uploaded_image) }}" alt="Scanned medicine" style="max-width: 100%; border-radius: 8px;">
-        </div>
-        
         {% if ocr_result %}
         <div style="margin-top: 20px;">
             <h4>Extracted Text ({{ ocr_result.confidence }}% confidence)</h4>
@@ -36,23 +40,22 @@
                 {{ ocr_result.text }}
             </div>
         </div>
-        
         <div style="margin-top: 20px;">
             <h4>Suggested Medicine Info</h4>
-            <div class="form-grid">
-                <label>Medicine Name<input type="text" value="{{ medicine_info.name or '' }}" placeholder=" meds name"></label>
-                <label>Dosage<input type="text" value="{{ medicine_info.dosage or '' }}" placeholder=" eg: 500mg"></label>
-                <label>Expiry Date<input type="date" value="{{ medicine_info.expiry_date or '' }}"></label>
-                <label>Frequency<input type="text" value="{{ medicine_info.frequency or '' }}" placeholder=" eg: Daily"></label>
-            </div>
-            <div class="form-actions">
-                <a href="{{ url_for('medicines') }}" class="button primary">Add to Medicines</a>
-            </div>
+            <form method="POST" action="{{ url_for('medicines') }}" class="form-grid">
+                <label>Medicine Name<input name="name" type="text" value="{{ medicine_info.name or '' }}" required></label>
+                <label>Dosage<input name="dosage" type="text" value="{{ medicine_info.dosage or '' }}"></label>
+                <label>Expiry Date<input name="expiry_date" type="date" value="{{ medicine_info.expiry_date or '' }}"></label>
+                <label>Frequency<input name="frequency" type="text" value="{{ medicine_info.frequency or '' }}"></label>
+                <div class="form-actions full">
+                    <button class="button primary" type="submit">Save to Medicines</button>
+                </div>
+            </form>
         </div>
         {% endif %}
     </div>
     {% endif %}
-    
+
     <div class="notice">
         <strong>Important:</strong> Please verify every extracted field before saving. OCR can misread medicine labels, dates and strengths.
     </div>

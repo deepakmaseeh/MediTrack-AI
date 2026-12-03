@@ -5,6 +5,12 @@ from datetime import date, datetime
 import os
 import uuid
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "instance" / "meditrack.db"
 
@@ -14,7 +20,7 @@ app.config["UPLOAD_FOLDER"] = str(BASE_DIR / "uploads")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
 # Import utility modules
-from ocr_utils import scan_medicine_label, extract_medicine_info
+from ocr_utils import scan_medicine_label, extract_medicine_info, OCR_AVAILABLE
 from email_utils import (
     is_valid_email,
     format_reminder_message,
@@ -123,42 +129,48 @@ def delete_medicine(medicine_id):
 @app.route("/scanner", methods=["GET", "POST"])
 def scanner():
     if request.method == "POST":
-        if 'medicine_image' not in request.files:
+        if not OCR_AVAILABLE:
+            flash(
+                "OCR is disabled on free hosting (too heavy). "
+                "Add medicines manually from My medicines.",
+                "error",
+            )
+            return redirect(url_for("scanner"))
+
+        if "medicine_image" not in request.files:
             flash("No image uploaded.", "error")
             return redirect(url_for("scanner"))
-        
-        file = request.files['medicine_image']
-        if file.filename == '':
+
+        file = request.files["medicine_image"]
+        if file.filename == "":
             flash("No image selected.", "error")
             return redirect(url_for("scanner"))
-        
+
         if file and allowed_file(file.filename):
-            # Generate unique filename
+            Path(app.config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)
             filename = f"scan_{uuid.uuid4().hex[:8]}.{file.filename.rsplit('.', 1)[1].lower()}"
             filepath = Path(app.config["UPLOAD_FOLDER"]) / filename
             file.save(filepath)
-            
+
             try:
-                # Perform OCR
                 ocr_result = scan_medicine_label(str(filepath))
-                
-                # Extract medicine info
                 medicine_info = extract_medicine_info(ocr_result["text"])
-                
-                # Store scanned data
                 flash("Image scanned successfully!", "success")
-                return render_template("scanner.html", 
+                return render_template(
+                    "scanner.html",
                     ocr_result=ocr_result,
                     medicine_info=medicine_info,
-                    uploaded_image=filename)
+                    uploaded_image=filename,
+                    ocr_available=OCR_AVAILABLE,
+                )
             except Exception as e:
                 flash(f"Error scanning image: {str(e)}", "error")
                 return redirect(url_for("scanner"))
         else:
             flash("Invalid file type. Use JPG, JPEG, or PNG.", "error")
             return redirect(url_for("scanner"))
-    
-    return render_template("scanner.html")
+
+    return render_template("scanner.html", ocr_available=OCR_AVAILABLE)
 
 def allowed_file(filename):
     ALLOWED_EXTENSIONS = {'jpg', 'jpeg', 'png', 'webp'}
@@ -342,6 +354,10 @@ def api_scan():
     else:
         return jsonify({"error": "Invalid file type"}), 400
 
+# Initialize DB when the app starts (local + Render/gunicorn)
+init_db()
+Path(app.config["UPLOAD_FOLDER"]).mkdir(parents=True, exist_ok=True)
+
 if __name__ == "__main__":
-    init_db()
-    app.run(debug=True)
+    port = int(os.getenv("PORT", "5000"))
+    app.run(host="0.0.0.0", port=port, debug=os.getenv("FLASK_ENV") == "development")
