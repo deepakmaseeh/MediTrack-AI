@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f766e">
+  <title>{% block title %}MediTrack AI{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">+</span><span>MediTrack <small>AI</small></span></a>
+      <div class="nav-label">WORKSPACE</div>
+      <nav>
+        <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' else '' }}">▦ <span>Dashboard</span></a>
+        <a href="{{ url_for('medicines') }}" class="{{ 'active' if request.endpoint == 'medicines' else '' }}">▤ <span>My medicines</span></a>
+        <a href="{{ url_for('scanner') }}" class="{{ 'active' if request.endpoint == 'scanner' else '' }}">⌕ <span>AI scanner</span><em>AI</em></a>
+        <a href="{{ url_for('reminders') }}" class="{{ 'active' if request.endpoint == 'reminders' else '' }}">◷ <span>Reminders</span></a>
+        <a href="{{ url_for('expiry') }}" class="{{ 'active' if request.endpoint == 'expiry' else '' }}">▣ <span>Expiry tracking</span></a>
+        <a href="{{ url_for('reports') }}" class="{{ 'active' if request.endpoint == 'reports' else '' }}">▥ <span>Reports</span></a>
+      </nav>
+      <div class="sidebar-bottom"><div class="help-card"><strong>Stay on track</strong><p>Keep your medicine information up to date.</p></div><a href="{{ url_for('profile') }}">⚙ <span>Settings & profile</span></a></div>
+    </aside>
+    <main class="main-area">
+      <header class="topbar">
+        <button class="menu-button" id="menuButton" aria-label="Open navigation">☰</button>
+        <div class="breadcrumb">Workspace <span>/</span> {% block breadcrumb %}Dashboard{% endblock %}</div>
+        <div class="top-actions"><span class="status-dot"></span><span class="top-user">Personal health space</span><div class="avatar">M</div></div>
+      </header>
+      <section class="page-content">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}{% for category, message in messages %}<div class="flash {{ category }}">{{ message }}</div>{% endfor %}{% endif %}
+        {% endwith %}
+        {% block content %}{% endblock %}
+      </section>
+      <footer>For organization only · Always follow your healthcare professional's instructions.</footer>
+    </main>
+  </div>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

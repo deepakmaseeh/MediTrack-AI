@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Reminders · MediTrack AI{% endblock %}
+{% block breadcrumb %}Reminders{% endblock %}
+
+{% block content %}
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">SCHEDULE</p>
+        <h1>Medicine reminders</h1>
+        <p class="muted">Save the schedule you have been instructed to follow. Notifications will be sent via email or SMS when configured.</p>
+    </div>
+</div>
+
+<section class="panel form-panel">
+    <div class="panel-heading">
+        <div>
+            <h3>Create reminder</h3>
+            <p class="muted">Set up automatic reminders for your medicine schedule.</p>
+        </div>
+    </div>
+    {% if medicines %}
+    <form method="post" class="form-grid">
+        <label>Medicine
+            <select name="medicine_id" required>
+                {% for m in medicines %}
+                <option value="{{ m.id }}">{{ m.name }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>Time
+            <input type="time" name="reminder_time" required>
+        </label>
+        <label>Repeat
+            <select name="days">
+                <option value="Daily">Daily</option>
+                <option value="Weekdays">Weekdays</option>
+                <option value="Weekends">Weekends</option>
+                <option value="Monday">Monday</option>
+                <option value="Tuesday">Tuesday</option>
+                <option value="Wednesday">Wednesday</option>
+                <option value="Thursday">Thursday</option>
+                <option value="Friday">Friday</option>
+                <option value="Saturday">Saturday</option>
+                <option value="Sunday">Sunday</option>
+            </select>
+        </label>
+        <div class="form-actions">
+            <button type="submit" class="button primary">Save reminder</button>
+        </div>
+    </form>
+    {% else %}
+    <div class="empty-state compact">
+        <strong>Add a medicine first</strong>
+        <p>You need at least one medicine in your inventory.</p>
+        <a href="{{ url_for('medicines') }}">Go to medicines →</a>
+    </div>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-heading">
+        <h3>Saved schedules</h3>
+        <p class="muted">{{ reminders|length }} active reminder(s)</p>
+    </div>
+    {% if reminders %}
+    <div class="item-list">
+        {% for r in reminders %}
+        <div class="list-row">
+            <div class="medicine-symbol">◷</div>
+            <div class="row-main">
+                <strong>{{ r.medicine_name }}</strong>
+                <small>{{ r.dosage or 'Dosage not specified' }} · {{ r.days }}</small>
+            </div>
+            <div class="row-actions" style="display: flex; gap: 8px; align-items: center;">
+                <span class="time-pill">{{ r.reminder_time }}</span>
+                {% if r.active %}
+                <form method="post" action="{{ url_for('deactivate_reminder', reminder_id=r.id) }}" style="margin:0;">
+                    <button type="submit" class="text-button" style="color: #c88a27;">Pause</button>
+                </form>
+                {% else %}
+                <form method="post" action="{{ url_for('activate_reminder', reminder_id=r.id) }}" style="margin:0;">
+                    <button type="submit" class="text-button" style="color: #0e927b;">Activate</button>
+                </form>
+                {% endif %}
+                <form method="post" action="{{ url_for('delete_reminder', reminder_id=r.id) }}" style="margin:0;" onsubmit="return confirm('Delete this reminder?');">
+                    <button type="submit" class="text-button danger-text">Delete</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state compact">
+        <strong>No schedules saved</strong>
+        <p>Your saved reminders will appear here.</p>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}

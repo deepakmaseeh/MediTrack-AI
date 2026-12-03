@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block title %}My medicines · MediTrack AI{% endblock %}{% block breadcrumb %}My medicines{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">INVENTORY</p><h1>My medicines</h1><p class="muted">Manage medicine details and available quantities.</p></div></div>
+<section class="panel form-panel"><div class="panel-heading"><div><h3>Add a medicine</h3><p class="muted">Enter details from the packaging or prescription.</p></div></div>
+<form method="post" class="form-grid">
+<label>Medicine name *<input name="name" required placeholder="e.g. Medicine name"></label><label>Dosage<input name="dosage" placeholder="e.g. As prescribed"></label><label>Frequency<input name="frequency" placeholder="e.g. As directed"></label><label>Quantity<input name="quantity" type="number" min="0" value="0"></label><label>Expiry date<input name="expiry_date" type="date"></label><label class="full">Notes<textarea name="notes" rows="2" placeholder="Optional notes"></textarea></label><div class="full form-actions"><button class="button primary" type="submit">Save medicine</button></div>
+</form></section>
+<section class="panel"><div class="panel-heading"><div><h3>Medicine inventory</h3><p class="muted">{{ medicines|length }} saved item(s)</p></div></div>
+{% if medicines %}<div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Quantity</th><th>Expiry</th><th></th></tr></thead><tbody>{% for m in medicines %}<tr><td><strong>{{ m.name }}</strong></td><td>{{ m.dosage or '—' }}</td><td>{{ m.frequency or '—' }}</td><td>{{ m.quantity }}</td><td>{{ m.expiry_date or '—' }}</td><td><form method="post" action="{{ url_for('delete_medicine', medicine_id=m.id) }}" onsubmit="return confirm('Delete this medicine?')"><button class="text-button danger-text">Delete</button></form></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state"><div>▤</div><strong>Your inventory is empty</strong><p>Add your first medicine using the form above.</p></div>{% endif %}</section>
+{% endblock %}

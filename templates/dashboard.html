@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · MediTrack AI{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">OVERVIEW</p><h1>Your health, <span>organized.</span></h1><p class="muted">A clear view of your medicines, reminders and expiry dates.</p></div><a class="button primary" href="{{ url_for('medicines') }}">＋ Add medicine</a></div>
+<div class="welcome-banner"><div><span class="banner-tag">MEDI TRACKER</span><h2>Small reminders. Better routines.</h2><p>Keep your medicine schedule and inventory in one place.</p></div><div class="banner-art">✚</div></div>
+<div class="stats-grid">
+  <article class="stat-card"><div class="stat-icon mint">▤</div><p>Total medicines</p><strong>{{ medicines|length }}</strong><small>In your inventory</small></article>
+  <article class="stat-card"><div class="stat-icon blue">◷</div><p>Active reminders</p><strong>{{ reminders|length }}</strong><small>Saved schedules</small></article>
+  <article class="stat-card"><div class="stat-icon amber">!</div><p>Expiry watchlist</p><strong>{{ expiring|length }}</strong><small>Within 30 days or earlier</small></article>
+</div>
+<div class="content-grid">
+  <section class="panel"><div class="panel-heading"><div><h3>Upcoming reminders</h3><p class="muted">Your saved medicine schedule</p></div><a href="{{ url_for('reminders') }}">View all →</a></div>
+  {% if reminders %}<div class="item-list">{% for r in reminders %}<div class="list-row"><div class="medicine-symbol">✚</div><div class="row-main"><strong>{{ r.medicine_name }}</strong><small>{{ r.dosage or 'Dosage not specified' }} · {{ r.days }}</small></div><span class="time-pill">{{ r.reminder_time }}</span></div>{% endfor %}</div>{% else %}<div class="empty-state"><div>◷</div><strong>No reminders yet</strong><p>Add a medicine schedule to see it here.</p><a href="{{ url_for('reminders') }}">Create a reminder</a></div>{% endif %}</section>
+  <section class="panel"><div class="panel-heading"><div><h3>Expiry watchlist</h3><p class="muted">Check these dates</p></div><a href="{{ url_for('expiry') }}">View all →</a></div>
+  {% if expiring %}<div class="item-list">{% for m in expiring %}<div class="list-row"><div class="medicine-symbol warning">!</div><div class="row-main"><strong>{{ m.name }}</strong><small>Expiry: {{ m.expiry_date }}</small></div><span class="mini-tag">Review</span></div>{% endfor %}</div>{% else %}<div class="empty-state compact"><div>✓</div><strong>No expiry dates to review</strong><p>Add expiry dates to your medicine records.</p></div>{% endif %}</section>
+</div>
+{% endblock %}
