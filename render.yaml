@@ -17,6 +17,8 @@ services:
       - key: ITERACOMPUTE_BASE_URL
         value: https://api.iteracompute.com/v1
       - key: ITERACOMPUTE_MODEL
-        value: qwen/qwen3.8-max
+        value: qwen/qwen3.8-flash
+      - key: ITERACOMPUTE_FALLBACK_MODEL
+        value: Auto
       - key: ITERACOMPUTE_API_KEY
         sync: false

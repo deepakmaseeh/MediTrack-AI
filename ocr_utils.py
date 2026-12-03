@@ -7,11 +7,14 @@ Priority:
 """
 
 import base64
+import io
 import json
 import mimetypes
 import os
 import re
-from pathlib import Path
+import time
+import urllib.error
+import urllib.request
 
 _reader = None
 EASYOCR_AVAILABLE = False
@@ -24,6 +27,11 @@ except Exception:
     easyocr = None
     EASYOCR_AVAILABLE = False
 
+try:
+    from PIL import Image
+except Exception:
+    Image = None
+
 
 def _iteracompute_configured():
     return bool(os.getenv("ITERACOMPUTE_API_KEY", "").strip())
@@ -35,9 +43,6 @@ def ocr_backend():
     if EASYOCR_AVAILABLE:
         return "easyocr"
     return None
-
-
-OCR_AVAILABLE = True  # recomputed at call time via is_ocr_available()
 
 
 def is_ocr_available():
@@ -53,12 +58,26 @@ def get_ocr_reader():
     return _reader
 
 
+def _compress_image_to_jpeg_bytes(image_path, max_side=1280, quality=75):
+    """Shrink images before API upload to reduce tokens and rate-limit hits."""
+    if Image is None:
+        with open(image_path, "rb") as f:
+            return f.read(), "image/jpeg"
+
+    with Image.open(image_path) as img:
+        img = img.convert("RGB")
+        w, h = img.size
+        scale = min(1.0, float(max_side) / float(max(w, h)))
+        if scale < 1.0:
+            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue(), "image/jpeg"
+
+
 def _image_to_data_url(image_path):
-    mime, _ = mimetypes.guess_type(image_path)
-    if not mime:
-        mime = "image/jpeg"
-    with open(image_path, "rb") as f:
-        encoded = base64.b64encode(f.read()).decode("ascii")
+    raw, mime = _compress_image_to_jpeg_bytes(image_path)
+    encoded = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{encoded}"
 
 
@@ -78,15 +97,102 @@ def _parse_json_from_text(text):
     return {}
 
 
+def _normalize_expiry(value):
+    """Convert common date formats to YYYY-MM-DD for HTML date inputs."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return value
+    m = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", value)
+    if m:
+        d, mo, y = m.groups()
+        return f"{y}-{int(mo):02d}-{int(d):02d}"
+    m = re.search(r"\b(\d{1,2})[/-](\d{4})\b", value)
+    if m:
+        mo, y = m.groups()
+        return f"{y}-{int(mo):02d}-01"
+    return ""
+
+
+def _read_error_body(exc):
+    try:
+        raw = exc.read().decode("utf-8", errors="ignore")
+        data = json.loads(raw)
+        err = data.get("error") or {}
+        return {
+            "message": err.get("message") or raw[:300],
+            "code": err.get("code"),
+            "type": err.get("type"),
+            "raw": raw,
+        }
+    except Exception:
+        return {"message": str(exc), "code": None, "type": None, "raw": ""}
+
+
+def _call_iteracompute(payload, api_key, base_url, max_retries=4):
+    """POST chat completions with backoff on 429/5xx."""
+    url = f"{base_url}/chat/completions"
+    last_error = None
+
+    for attempt in range(max_retries):
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            details = _read_error_body(exc)
+            last_error = details
+            if exc.code == 429:
+                retry_after = exc.headers.get("Retry-After")
+                wait_s = int(retry_after) if retry_after and str(retry_after).isdigit() else (2 ** attempt) + 1
+                wait_s = min(wait_s, 20)
+                if attempt < max_retries - 1:
+                    time.sleep(wait_s)
+                    continue
+                raise RuntimeError(
+                    "Qwen API rate limit hit (429). "
+                    "Wait 1–2 minutes and try again, or check your IteraCompute usage/allowance. "
+                    f"Details: {details.get('message')}"
+                ) from exc
+            if exc.code in (500, 502, 503) and attempt < max_retries - 1:
+                time.sleep((2 ** attempt) + 1)
+                continue
+            if exc.code == 401:
+                raise RuntimeError("Invalid ITERACOMPUTE_API_KEY. Update the key in Render/.env.") from exc
+            if exc.code == 403:
+                raise RuntimeError(
+                    "API key is not allowed for this model. "
+                    "In IteraCompute console, allow qwen/qwen3.8-flash on the key."
+                ) from exc
+            raise RuntimeError(f"Qwen API error {exc.code}: {details.get('message')}") from exc
+        except Exception as exc:
+            last_error = {"message": str(exc)}
+            if attempt < max_retries - 1:
+                time.sleep((2 ** attempt) + 1)
+                continue
+            raise
+
+    raise RuntimeError(f"Qwen API failed after retries: {(last_error or {}).get('message')}")
+
+
 def scan_with_qwen(image_path):
     """Use IteraCompute OpenAI-compatible Qwen vision model for label OCR."""
-    import urllib.request
-
     api_key = os.getenv("ITERACOMPUTE_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("ITERACOMPUTE_API_KEY is not configured.")
 
-    model = os.getenv("ITERACOMPUTE_MODEL", "qwen/qwen3.8-max")
+    # Prefer cheaper flash model to avoid rate/allowance exhaustion
+    model = os.getenv("ITERACOMPUTE_MODEL", "qwen/qwen3.8-flash").strip() or "qwen/qwen3.8-flash"
+    fallback_model = os.getenv("ITERACOMPUTE_FALLBACK_MODEL", "Auto").strip() or "Auto"
     base_url = os.getenv("ITERACOMPUTE_BASE_URL", "https://api.iteracompute.com/v1").rstrip("/")
     data_url = _image_to_data_url(image_path)
 
@@ -100,33 +206,35 @@ def scan_with_qwen(image_path):
         "Do not invent medical advice."
     )
 
-    payload = {
-        "model": model,
-        "temperature": 0,
-        "max_tokens": 800,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                ],
-            }
-        ],
-    }
+    def build_payload(model_id):
+        return {
+            "model": model_id,
+            "temperature": 0,
+            "max_tokens": 500,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                }
+            ],
+        }
 
-    req = urllib.request.Request(
-        f"{base_url}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
+    try:
+        body = _call_iteracompute(build_payload(model), api_key, base_url)
+        used_model = model
+    except RuntimeError as primary_error:
+        # Fallback once to Auto if primary model is rate-limited / unavailable
+        if "429" in str(primary_error) or "rate limit" in str(primary_error).lower():
+            if fallback_model and fallback_model != model:
+                body = _call_iteracompute(build_payload(fallback_model), api_key, base_url)
+                used_model = fallback_model
+            else:
+                raise
+        else:
+            raise
 
     content = body["choices"][0]["message"]["content"]
     parsed = _parse_json_from_text(content)
@@ -153,26 +261,8 @@ def scan_with_qwen(image_path):
             "notes": (parsed.get("notes") or "").strip() or None,
             "confidence_score": 0.85,
         },
-        "backend": "qwen",
+        "backend": f"qwen:{used_model}",
     }
-
-
-def _normalize_expiry(value):
-    """Convert common date formats to YYYY-MM-DD for HTML date inputs."""
-    value = (value or "").strip()
-    if not value:
-        return ""
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        return value
-    m = re.search(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", value)
-    if m:
-        d, mo, y = m.groups()
-        return f"{y}-{int(mo):02d}-{int(d):02d}"
-    m = re.search(r"\b(\d{1,2})[/-](\d{4})\b", value)
-    if m:
-        mo, y = m.groups()
-        return f"{y}-{int(mo):02d}-01"
-    return ""
 
 
 def scan_with_easyocr(image_path):
@@ -275,5 +365,4 @@ def extract_medicine_info(text):
     return medicine_info
 
 
-# Keep module-level flag in sync for templates/imports
 OCR_AVAILABLE = is_ocr_available()
