@@ -8,7 +8,7 @@
         <h1>Medicine scanner</h1>
         <p class="muted">Upload a medicine label image. AI extracts details and fills the add-medicine form.</p>
     </div>
-    <span class="ai-badge">✦ {{ 'QWEN AI' if ocr_backend_name == 'qwen' else 'AI POWERED' }}</span>
+    <span class="ai-badge">✦ {{ 'GEMINI AI' if ocr_backend_name == 'gemini' else ('QWEN AI' if ocr_backend_name == 'qwen' else 'AI POWERED') }}</span>
 </div>
 
 <section class="panel scanner-panel">
@@ -16,7 +16,9 @@
     <h2>Scan medicine packaging</h2>
     {% if ocr_available %}
     <p class="muted">
-        {% if ocr_backend_name == 'qwen' %}
+        {% if ocr_backend_name == 'gemini' %}
+        Using Google Gemini vision to read the label and pre-fill the form.
+        {% elif ocr_backend_name == 'qwen' %}
         Using IteraCompute Qwen vision to read the label and pre-fill the form.
         {% else %}
         Using local EasyOCR to read the label and pre-fill the form.

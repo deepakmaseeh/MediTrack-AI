@@ -2,14 +2,14 @@
 OCR Utility module for MediTrack AI
 
 Priority:
-1. IteraCompute Qwen vision API (lightweight, works on free hosting)
-2. Local EasyOCR (optional, heavy)
+1. Google Gemini vision API
+2. IteraCompute Qwen vision API
+3. Local EasyOCR (optional, heavy)
 """
 
 import base64
 import io
 import json
-import mimetypes
 import os
 import re
 import time
@@ -33,11 +33,17 @@ except Exception:
     Image = None
 
 
+def _gemini_configured():
+    return bool(os.getenv("GEMINI_API_KEY", "").strip())
+
+
 def _iteracompute_configured():
     return bool(os.getenv("ITERACOMPUTE_API_KEY", "").strip())
 
 
 def ocr_backend():
+    if _gemini_configured():
+        return "gemini"
     if _iteracompute_configured():
         return "qwen"
     if EASYOCR_AVAILABLE:
@@ -59,7 +65,6 @@ def get_ocr_reader():
 
 
 def _compress_image_to_jpeg_bytes(image_path, max_side=1280, quality=75):
-    """Shrink images before API upload to reduce tokens and rate-limit hits."""
     if Image is None:
         with open(image_path, "rb") as f:
             return f.read(), "image/jpeg"
@@ -75,16 +80,13 @@ def _compress_image_to_jpeg_bytes(image_path, max_side=1280, quality=75):
         return buf.getvalue(), "image/jpeg"
 
 
-def _image_to_data_url(image_path):
-    raw, mime = _compress_image_to_jpeg_bytes(image_path)
-    encoded = base64.b64encode(raw).decode("ascii")
-    return f"data:{mime};base64,{encoded}"
-
-
 def _parse_json_from_text(text):
     text = (text or "").strip()
     if not text:
         return {}
+    # Strip markdown fences if present
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
     try:
         return json.loads(text)
     except json.JSONDecodeError:
@@ -98,7 +100,6 @@ def _parse_json_from_text(text):
 
 
 def _normalize_expiry(value):
-    """Convert common date formats to YYYY-MM-DD for HTML date inputs."""
     value = (value or "").strip()
     if not value:
         return ""
@@ -113,6 +114,110 @@ def _normalize_expiry(value):
         mo, y = m.groups()
         return f"{y}-{int(mo):02d}-01"
     return ""
+
+
+def _medicine_info_from_parsed(parsed, raw_text):
+    quantity = parsed.get("quantity") or ""
+    if isinstance(quantity, str):
+        qty_match = re.search(r"\d+", quantity)
+        quantity = qty_match.group(0) if qty_match else ""
+    expiry = _normalize_expiry(parsed.get("expiry_date") or "")
+    return {
+        "name": (parsed.get("name") or "").strip() or None,
+        "dosage": (parsed.get("dosage") or "").strip() or None,
+        "frequency": (parsed.get("frequency") or "").strip() or None,
+        "quantity": quantity or 0,
+        "expiry_date": expiry or None,
+        "notes": (parsed.get("notes") or "").strip() or None,
+        "confidence_score": 0.9,
+    }, (parsed.get("raw_text") or raw_text)
+
+
+def _ocr_prompt():
+    return (
+        "You are reading a medicine package / label image. "
+        "Extract fields and return ONLY valid JSON with keys: "
+        "name, dosage, frequency, quantity, expiry_date, notes, raw_text. "
+        "expiry_date must be YYYY-MM-DD if possible, else empty string. "
+        "quantity should be a number if visible, else empty string. "
+        "If a field is unknown, use an empty string. "
+        "Do not invent medical advice."
+    )
+
+
+def scan_with_gemini(image_path):
+    """Use Google Gemini vision for medicine label OCR."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    raw, mime = _compress_image_to_jpeg_bytes(image_path)
+    b64 = base64.b64encode(raw).decode("ascii")
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model}:generateContent?key={api_key}"
+    )
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": _ocr_prompt()},
+                    {"inline_data": {"mime_type": mime, "data": b64}},
+                ]
+            }
+        ],
+        "generationConfig": {"maxOutputTokens": 500},
+    }
+
+    last_error = None
+    for attempt in range(3):
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            err = exc.read().decode("utf-8", errors="ignore")
+            last_error = err
+            if exc.code == 429 and attempt < 2:
+                time.sleep((2 ** attempt) + 1)
+                continue
+            if exc.code == 404:
+                # Try newer recommended model once
+                alt = "gemini-3.8-flash"
+                if model != alt:
+                    model = alt
+                    url = (
+                        f"https://generativelanguage.googleapis.com/v1beta/models/"
+                        f"{model}:generateContent?key={api_key}"
+                    )
+                    continue
+            raise RuntimeError(f"Gemini API error {exc.code}: {err[:300]}") from exc
+    else:
+        raise RuntimeError(f"Gemini API failed: {(last_error or '')[:300]}")
+
+    try:
+        content = body["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception as exc:
+        raise RuntimeError(f"Unexpected Gemini response: {json.dumps(body)[:300]}") from exc
+
+    parsed = _parse_json_from_text(content)
+    medicine_info, raw_text = _medicine_info_from_parsed(parsed, content)
+    return {
+        "text": raw_text,
+        "confidence": 0.9,
+        "bounding_boxes": [],
+        "raw_results": [],
+        "medicine_info": medicine_info,
+        "backend": f"gemini:{model}",
+    }
 
 
 def _read_error_body(exc):
@@ -130,11 +235,9 @@ def _read_error_body(exc):
         return {"message": str(exc), "code": None, "type": None, "raw": ""}
 
 
-def _call_iteracompute(payload, api_key, base_url, max_retries=4):
-    """POST chat completions with backoff on 429/5xx."""
+def _call_iteracompute(payload, api_key, base_url, max_retries=3):
     url = f"{base_url}/chat/completions"
     last_error = None
-
     for attempt in range(max_retries):
         req = urllib.request.Request(
             url,
@@ -151,150 +254,67 @@ def _call_iteracompute(payload, api_key, base_url, max_retries=4):
         except urllib.error.HTTPError as exc:
             details = _read_error_body(exc)
             last_error = details
-            if exc.code == 429:
-                retry_after = exc.headers.get("Retry-After")
-                wait_s = int(retry_after) if retry_after and str(retry_after).isdigit() else (2 ** attempt) + 1
-                wait_s = min(wait_s, 20)
-                if attempt < max_retries - 1:
-                    time.sleep(wait_s)
-                    continue
-                raise RuntimeError(
-                    "Qwen API rate limit hit (429). "
-                    "Wait 1–2 minutes and try again, or check your IteraCompute usage/allowance. "
-                    f"Details: {details.get('message')}"
-                ) from exc
-            if exc.code in (500, 502, 503) and attempt < max_retries - 1:
-                time.sleep((2 ** attempt) + 1)
+            if exc.code == 429 and attempt < max_retries - 1:
+                time.sleep(min(int(exc.headers.get("Retry-After") or (2 ** attempt) + 1), 15))
                 continue
-            if exc.code == 401:
-                raise RuntimeError("Invalid ITERACOMPUTE_API_KEY. Update the key in Render/.env.") from exc
-            if exc.code == 403:
-                raise RuntimeError(
-                    "API key is not allowed for this model/Auto. "
-                    "In IteraCompute console, allow the model on the key or use a key with Auto access."
-                ) from exc
             msg = details.get("message") or ""
             code = details.get("code") or ""
-            if exc.code == 400 and "temperature" in msg.lower():
-                raise RuntimeError(
-                    "Model rejected temperature. Redeploy the latest scanner fix (temperature removed)."
-                ) from exc
             if code in ("insufficient_balance", "insufficient_quota") or "insufficient" in msg.lower():
                 raise RuntimeError(
-                    "IteraCompute balance is empty. "
-                    "Recharge your account or enable wallet/pay-as-you-go at iteracompute.com, "
-                    "then try scanning again. "
-                    f"Details: {msg}"
+                    "IteraCompute balance is empty. Use GEMINI_API_KEY instead, or recharge IteraCompute."
                 ) from exc
             raise RuntimeError(f"Qwen API error {exc.code}: {msg}") from exc
-        except Exception as exc:
-            last_error = {"message": str(exc)}
-            if attempt < max_retries - 1:
-                time.sleep((2 ** attempt) + 1)
-                continue
-            raise
-
-    raise RuntimeError(f"Qwen API failed after retries: {(last_error or {}).get('message')}")
+    raise RuntimeError(f"Qwen API failed: {(last_error or {}).get('message')}")
 
 
 def scan_with_qwen(image_path):
-    """Use IteraCompute OpenAI-compatible Qwen vision model for label OCR."""
     api_key = os.getenv("ITERACOMPUTE_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("ITERACOMPUTE_API_KEY is not configured.")
 
-    # Prefer cheaper flash model to avoid rate/allowance exhaustion
     model = os.getenv("ITERACOMPUTE_MODEL", "qwen/qwen3.8-flash").strip() or "qwen/qwen3.8-flash"
-    fallback_model = os.getenv("ITERACOMPUTE_FALLBACK_MODEL", "Auto").strip() or "Auto"
     base_url = os.getenv("ITERACOMPUTE_BASE_URL", "https://api.iteracompute.com/v1").rstrip("/")
-    data_url = _image_to_data_url(image_path)
+    raw, mime = _compress_image_to_jpeg_bytes(image_path)
+    data_url = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
-    prompt = (
-        "You are reading a medicine package / label image. "
-        "Extract fields and return ONLY valid JSON with keys: "
-        "name, dosage, frequency, quantity, expiry_date, notes, raw_text. "
-        "expiry_date must be YYYY-MM-DD if possible, else empty string. "
-        "quantity should be a number if visible, else empty string. "
-        "If a field is unknown, use an empty string. "
-        "Do not invent medical advice."
-    )
-
-    def build_payload(model_id):
-        # Do not send temperature — some IteraCompute models reject it with HTTP 400.
-        return {
-            "model": model_id,
-            "max_tokens": 500,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": data_url}},
-                    ],
-                }
-            ],
-        }
-
-    try:
-        body = _call_iteracompute(build_payload(model), api_key, base_url)
-        used_model = model
-    except RuntimeError as primary_error:
-        # Fallback once to Auto if primary model is rate-limited / unavailable
-        if "429" in str(primary_error) or "rate limit" in str(primary_error).lower():
-            if fallback_model and fallback_model != model:
-                body = _call_iteracompute(build_payload(fallback_model), api_key, base_url)
-                used_model = fallback_model
-            else:
-                raise
-        else:
-            raise
-
+    payload = {
+        "model": model,
+        "max_tokens": 500,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": _ocr_prompt()},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            }
+        ],
+    }
+    body = _call_iteracompute(payload, api_key, base_url)
     content = body["choices"][0]["message"]["content"]
     parsed = _parse_json_from_text(content)
-    raw_text = parsed.get("raw_text") or content
-
-    quantity = parsed.get("quantity") or ""
-    if isinstance(quantity, str):
-        qty_match = re.search(r"\d+", quantity)
-        quantity = qty_match.group(0) if qty_match else ""
-
-    expiry = _normalize_expiry(parsed.get("expiry_date") or "")
-
+    medicine_info, raw_text = _medicine_info_from_parsed(parsed, content)
     return {
         "text": raw_text,
         "confidence": 0.85,
         "bounding_boxes": [],
         "raw_results": [],
-        "medicine_info": {
-            "name": (parsed.get("name") or "").strip() or None,
-            "dosage": (parsed.get("dosage") or "").strip() or None,
-            "frequency": (parsed.get("frequency") or "").strip() or None,
-            "quantity": quantity or 0,
-            "expiry_date": expiry or None,
-            "notes": (parsed.get("notes") or "").strip() or None,
-            "confidence_score": 0.85,
-        },
-        "backend": f"qwen:{used_model}",
+        "medicine_info": medicine_info,
+        "backend": f"qwen:{model}",
     }
 
 
 def scan_with_easyocr(image_path):
     reader = get_ocr_reader()
     results = reader.readtext(image_path, detail=1, paragraph=False)
-
     extracted_text = []
     bounding_boxes = []
     for bbox, text, confidence in results:
         if confidence > 0.5:
             extracted_text.append(text)
             bounding_boxes.append(
-                {
-                    "bbox": bbox,
-                    "text": text,
-                    "confidence": round(confidence, 2),
-                }
+                {"bbox": bbox, "text": text, "confidence": round(confidence, 2)}
             )
-
     text = "\n".join(extracted_text)
     return {
         "text": text,
@@ -315,14 +335,16 @@ def scan_medicine_label(image_path):
         raise FileNotFoundError(f"Image not found: {image_path}")
 
     backend = ocr_backend()
+    if backend == "gemini":
+        return scan_with_gemini(image_path)
     if backend == "qwen":
         return scan_with_qwen(image_path)
     if backend == "easyocr":
         return scan_with_easyocr(image_path)
 
     raise RuntimeError(
-        "No OCR backend configured. Set ITERACOMPUTE_API_KEY for Qwen OCR, "
-        "or install EasyOCR for local scanning."
+        "No OCR backend configured. Set GEMINI_API_KEY (recommended), "
+        "ITERACOMPUTE_API_KEY, or install EasyOCR."
     )
 
 
@@ -336,45 +358,24 @@ def extract_medicine_info(text):
         "notes": None,
         "confidence_score": 0,
     }
-
     lines = text.split("\n")
-    expiry_patterns = [
-        r"\b(0[1-9]|[12][0-9]|3[01])/(0[1-9]|1[0-2])/(\d{4})\b",
-        r"\b(0[1-9]|1[0-2])/(\d{4})\b",
-        r"\b(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])\b",
-    ]
-
     for line in lines:
         line_stripped = line.strip()
-        for pattern in expiry_patterns:
-            if re.search(pattern, line_stripped):
-                medicine_info["expiry_date"] = line_stripped
-                break
-
-        if any(
-            keyword in line_stripped.lower()
-            for keyword in ["dosage", "dose", "strength", "mg", "ml", "mcg"]
+        if re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", line_stripped) or re.search(
+            r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", line_stripped
         ):
+            medicine_info["expiry_date"] = line_stripped
+        if any(k in line_stripped.lower() for k in ["mg", "ml", "mcg", "dosage", "dose"]):
             if len(line_stripped) < 100:
                 medicine_info["dosage"] = line_stripped
-
-        if any(
-            keyword in line_stripped.lower()
-            for keyword in ["daily", "twice", "thrice", "morning", "evening", "night"]
-        ):
+        if any(k in line_stripped.lower() for k in ["daily", "twice", "morning", "evening"]):
             if len(line_stripped) < 50:
                 medicine_info["frequency"] = line_stripped
-
     for line in lines:
         line_stripped = line.strip()
-        if (
-            line_stripped
-            and len(line_stripped) < 100
-            and not any(char.isdigit() for char in line_stripped)
-        ):
+        if line_stripped and len(line_stripped) < 100 and not any(c.isdigit() for c in line_stripped):
             medicine_info["name"] = line_stripped
             break
-
     return medicine_info
 
 

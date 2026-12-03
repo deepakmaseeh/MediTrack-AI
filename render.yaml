@@ -14,6 +14,10 @@ services:
         value: "3.12.8"
       - key: FLASK_ENV
         value: production
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_API_KEY
+        sync: false
       - key: ITERACOMPUTE_BASE_URL
         value: https://api.iteracompute.com/v1
       - key: ITERACOMPUTE_MODEL
