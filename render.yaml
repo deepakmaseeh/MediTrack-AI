@@ -14,3 +14,9 @@ services:
         value: "3.12.8"
       - key: FLASK_ENV
         value: production
+      - key: ITERACOMPUTE_BASE_URL
+        value: https://api.iteracompute.com/v1
+      - key: ITERACOMPUTE_MODEL
+        value: qwen/qwen3.8-max
+      - key: ITERACOMPUTE_API_KEY
+        sync: false

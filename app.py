@@ -20,7 +20,12 @@ app.config["UPLOAD_FOLDER"] = str(BASE_DIR / "uploads")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
 # Import utility modules
-from ocr_utils import scan_medicine_label, extract_medicine_info, OCR_AVAILABLE
+from ocr_utils import (
+    scan_medicine_label,
+    extract_medicine_info,
+    is_ocr_available,
+    ocr_backend,
+)
 from email_utils import (
     is_valid_email,
     format_reminder_message,
@@ -128,11 +133,14 @@ def delete_medicine(medicine_id):
 
 @app.route("/scanner", methods=["GET", "POST"])
 def scanner():
+    available = is_ocr_available()
+    backend = ocr_backend()
+
     if request.method == "POST":
-        if not OCR_AVAILABLE:
+        if not available:
             flash(
-                "OCR is disabled on free hosting (too heavy). "
-                "Add medicines manually from My medicines.",
+                "OCR is not configured. Add ITERACOMPUTE_API_KEY for Qwen scanning, "
+                "or install EasyOCR locally.",
                 "error",
             )
             return redirect(url_for("scanner"))
@@ -154,14 +162,20 @@ def scanner():
 
             try:
                 ocr_result = scan_medicine_label(str(filepath))
-                medicine_info = extract_medicine_info(ocr_result["text"])
-                flash("Image scanned successfully!", "success")
+                medicine_info = ocr_result.get("medicine_info") or extract_medicine_info(
+                    ocr_result["text"]
+                )
+                flash(
+                    f"Image scanned successfully via {ocr_result.get('backend', backend)}!",
+                    "success",
+                )
                 return render_template(
                     "scanner.html",
                     ocr_result=ocr_result,
                     medicine_info=medicine_info,
                     uploaded_image=filename,
-                    ocr_available=OCR_AVAILABLE,
+                    ocr_available=available,
+                    ocr_backend_name=backend,
                 )
             except Exception as e:
                 flash(f"Error scanning image: {str(e)}", "error")
@@ -170,7 +184,11 @@ def scanner():
             flash("Invalid file type. Use JPG, JPEG, or PNG.", "error")
             return redirect(url_for("scanner"))
 
-    return render_template("scanner.html", ocr_available=OCR_AVAILABLE)
+    return render_template(
+        "scanner.html",
+        ocr_available=available,
+        ocr_backend_name=backend,
+    )
 
 def allowed_file(filename):
     ALLOWED_EXTENSIONS = {'jpg', 'jpeg', 'png', 'webp'}

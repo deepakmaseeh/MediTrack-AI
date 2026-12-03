@@ -6,58 +6,79 @@
     <div>
         <p class="eyebrow">AI ASSISTANT</p>
         <h1>Medicine scanner</h1>
-        <p class="muted">Upload a clear image of the medicine label for automatic text extraction.</p>
+        <p class="muted">Upload a medicine label image. AI extracts details and fills the add-medicine form.</p>
     </div>
-    <span class="ai-badge">✦ AI POWERED</span>
+    <span class="ai-badge">✦ {{ 'QWEN AI' if ocr_backend_name == 'qwen' else 'AI POWERED' }}</span>
 </div>
 
 <section class="panel scanner-panel">
     <div class="scanner-icon">⌕</div>
     <h2>Scan medicine packaging</h2>
     {% if ocr_available %}
-    <p class="muted">The AI OCR module will read visible text such as the product name and expiry date.</p>
+    <p class="muted">
+        {% if ocr_backend_name == 'qwen' %}
+        Using IteraCompute Qwen vision to read the label and pre-fill the form.
+        {% else %}
+        Using local EasyOCR to read the label and pre-fill the form.
+        {% endif %}
+    </p>
     <form method="POST" enctype="multipart/form-data" class="upload-box" style="cursor:pointer;">
-        <input type="file" name="medicine_image" accept="image/*" required id="imageInput">
-        <small>Supports: JPG, PNG, WebP (Max 5MB)</small>
-        <button type="submit" class="button primary" style="margin-top: 12px;">Scan Medicine</button>
+        <input type="file" name="medicine_image" accept="image/*" capture="environment" required id="imageInput">
+        <small>Supports: JPG, PNG, WebP (Max 5MB). On phones, you can also use the camera.</small>
+        <button type="submit" class="button primary" style="margin-top: 12px;">Scan &amp; Fill Form</button>
     </form>
     {% else %}
-    <p class="muted">OCR is disabled on free hosting because EasyOCR needs too much memory.</p>
+    <p class="muted">OCR is not configured on this server yet.</p>
     <div class="notice" style="margin-top:16px;">
-        <strong>Free hosting note:</strong> Use <a href="{{ url_for('medicines') }}">My medicines</a> to add details manually.
-        OCR works when you run the app locally with EasyOCR installed.
+        <strong>Setup:</strong> Add <code>ITERACOMPUTE_API_KEY</code> for Qwen scanning, then redeploy.
+        Or use <a href="{{ url_for('medicines') }}">My medicines</a> to enter details manually.
     </div>
     <a class="button primary" href="{{ url_for('medicines') }}" style="margin-top:16px;">Go to My medicines</a>
     {% endif %}
 
-    {% if uploaded_image %}
-    <div class="scan-results" style="margin-top: 24px;">
-        <h3>Scan Results</h3>
-        {% if ocr_result %}
-        <div style="margin-top: 20px;">
-            <h4>Extracted Text ({{ ocr_result.confidence }}% confidence)</h4>
-            <div style="background: #f7faf9; padding: 16px; border-radius: 8px; font-family: monospace; font-size: 14px; white-space: pre-wrap; line-height: 1.6;">
+    {% if medicine_info %}
+    <div class="scan-results" style="margin-top: 24px; text-align:left;">
+        <h3>Review &amp; save medicine</h3>
+        <p class="muted">Fields below were filled from the scan. Edit anything wrong, then save.</p>
+
+        {% if ocr_result and ocr_result.text %}
+        <div style="margin: 16px 0;">
+            <h4>Extracted text</h4>
+            <div style="background: #f7faf9; padding: 16px; border-radius: 8px; font-family: monospace; font-size: 13px; white-space: pre-wrap; line-height: 1.6;">
                 {{ ocr_result.text }}
             </div>
         </div>
-        <div style="margin-top: 20px;">
-            <h4>Suggested Medicine Info</h4>
-            <form method="POST" action="{{ url_for('medicines') }}" class="form-grid">
-                <label>Medicine Name<input name="name" type="text" value="{{ medicine_info.name or '' }}" required></label>
-                <label>Dosage<input name="dosage" type="text" value="{{ medicine_info.dosage or '' }}"></label>
-                <label>Expiry Date<input name="expiry_date" type="date" value="{{ medicine_info.expiry_date or '' }}"></label>
-                <label>Frequency<input name="frequency" type="text" value="{{ medicine_info.frequency or '' }}"></label>
-                <div class="form-actions full">
-                    <button class="button primary" type="submit">Save to Medicines</button>
-                </div>
-            </form>
-        </div>
         {% endif %}
+
+        <form method="POST" action="{{ url_for('medicines') }}" class="form-grid">
+            <label>Medicine name *
+                <input name="name" type="text" value="{{ medicine_info.name or '' }}" required placeholder="e.g. Paracetamol">
+            </label>
+            <label>Dosage
+                <input name="dosage" type="text" value="{{ medicine_info.dosage or '' }}" placeholder="e.g. 500mg">
+            </label>
+            <label>Frequency
+                <input name="frequency" type="text" value="{{ medicine_info.frequency or '' }}" placeholder="e.g. Twice daily">
+            </label>
+            <label>Quantity
+                <input name="quantity" type="number" min="0" value="{{ medicine_info.quantity or 0 }}">
+            </label>
+            <label>Expiry date
+                <input name="expiry_date" type="date" value="{{ medicine_info.expiry_date or '' }}">
+            </label>
+            <label class="full">Notes
+                <textarea name="notes" rows="2" placeholder="Optional notes">{{ medicine_info.notes or '' }}</textarea>
+            </label>
+            <div class="full form-actions">
+                <a class="button" href="{{ url_for('scanner') }}">Scan another</a>
+                <button class="button primary" type="submit">Save to Medicines</button>
+            </div>
+        </form>
     </div>
     {% endif %}
 
     <div class="notice">
-        <strong>Important:</strong> Please verify every extracted field before saving. OCR can misread medicine labels, dates and strengths.
+        <strong>Important:</strong> Always verify every field before saving. AI can misread labels, dates, and strengths.
     </div>
 </section>
 {% endblock %}
