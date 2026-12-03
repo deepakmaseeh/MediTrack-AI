@@ -170,10 +170,23 @@ def _call_iteracompute(payload, api_key, base_url, max_retries=4):
                 raise RuntimeError("Invalid ITERACOMPUTE_API_KEY. Update the key in Render/.env.") from exc
             if exc.code == 403:
                 raise RuntimeError(
-                    "API key is not allowed for this model. "
-                    "In IteraCompute console, allow qwen/qwen3.8-flash on the key."
+                    "API key is not allowed for this model/Auto. "
+                    "In IteraCompute console, allow the model on the key or use a key with Auto access."
                 ) from exc
-            raise RuntimeError(f"Qwen API error {exc.code}: {details.get('message')}") from exc
+            msg = details.get("message") or ""
+            code = details.get("code") or ""
+            if exc.code == 400 and "temperature" in msg.lower():
+                raise RuntimeError(
+                    "Model rejected temperature. Redeploy the latest scanner fix (temperature removed)."
+                ) from exc
+            if code in ("insufficient_balance", "insufficient_quota") or "insufficient" in msg.lower():
+                raise RuntimeError(
+                    "IteraCompute balance is empty. "
+                    "Recharge your account or enable wallet/pay-as-you-go at iteracompute.com, "
+                    "then try scanning again. "
+                    f"Details: {msg}"
+                ) from exc
+            raise RuntimeError(f"Qwen API error {exc.code}: {msg}") from exc
         except Exception as exc:
             last_error = {"message": str(exc)}
             if attempt < max_retries - 1:
@@ -207,9 +220,9 @@ def scan_with_qwen(image_path):
     )
 
     def build_payload(model_id):
+        # Do not send temperature — some IteraCompute models reject it with HTTP 400.
         return {
             "model": model_id,
-            "temperature": 0,
             "max_tokens": 500,
             "messages": [
                 {
