@@ -33,8 +33,37 @@ except Exception:
     Image = None
 
 
+def _gemini_api_keys():
+    """Collect all configured Gemini keys for failover rotation."""
+    keys = []
+    single = os.getenv("GEMINI_API_KEY", "").strip()
+    if single:
+        keys.append(single)
+
+    multi = os.getenv("GEMINI_API_KEYS", "").strip()
+    if multi:
+        for part in re.split(r"[,;\s]+", multi):
+            part = part.strip()
+            if part:
+                keys.append(part)
+
+    for i in range(2, 10):
+        extra = os.getenv(f"GEMINI_API_KEY_{i}", "").strip()
+        if extra:
+            keys.append(extra)
+
+    # Preserve order, remove duplicates
+    unique = []
+    seen = set()
+    for key in keys:
+        if key not in seen:
+            unique.append(key)
+            seen.add(key)
+    return unique
+
+
 def _gemini_configured():
-    return bool(os.getenv("GEMINI_API_KEY", "").strip())
+    return bool(_gemini_api_keys())
 
 
 def _iteracompute_configured():
@@ -145,20 +174,31 @@ def _ocr_prompt():
     )
 
 
-def scan_with_gemini(image_path):
-    """Use Google Gemini vision for medicine label OCR."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
-
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-    raw, mime = _compress_image_to_jpeg_bytes(image_path)
-    b64 = base64.b64encode(raw).decode("ascii")
-
+def _gemini_request(api_key, model, payload):
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model}:generateContent?key={api_key}"
     )
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=90) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def scan_with_gemini(image_path):
+    """Use Google Gemini vision for medicine label OCR (supports multiple keys)."""
+    api_keys = _gemini_api_keys()
+    if not api_keys:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    alt_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
+    raw, mime = _compress_image_to_jpeg_bytes(image_path)
+    b64 = base64.b64encode(raw).decode("ascii")
     payload = {
         "contents": [
             {
@@ -171,37 +211,44 @@ def scan_with_gemini(image_path):
         "generationConfig": {"maxOutputTokens": 500},
     }
 
-    last_error = None
-    for attempt in range(3):
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+    errors = []
+    body = None
+    used_model = model
+    used_key_index = 0
+
+    for key_index, api_key in enumerate(api_keys):
+        for model_id in [model, alt_model] if alt_model != model else [model]:
+            for attempt in range(2):
+                try:
+                    body = _gemini_request(api_key, model_id, payload)
+                    used_model = model_id
+                    used_key_index = key_index
+                    break
+                except urllib.error.HTTPError as exc:
+                    err = exc.read().decode("utf-8", errors="ignore")
+                    errors.append(f"key#{key_index + 1}/{model_id}: {exc.code} {err[:160]}")
+                    # Rotate to next key on quota/auth/rate issues
+                    if exc.code in (401, 403, 429):
+                        break
+                    if exc.code == 404:
+                        break  # try next model
+                    if attempt == 0 and exc.code >= 500:
+                        time.sleep(1.5)
+                        continue
+                    break
+                except Exception as exc:
+                    errors.append(f"key#{key_index + 1}/{model_id}: {exc}")
+                    break
+            if body is not None:
+                break
+        if body is not None:
             break
-        except urllib.error.HTTPError as exc:
-            err = exc.read().decode("utf-8", errors="ignore")
-            last_error = err
-            if exc.code == 429 and attempt < 2:
-                time.sleep((2 ** attempt) + 1)
-                continue
-            if exc.code == 404:
-                # Try newer recommended model once
-                alt = "gemini-3.8-flash"
-                if model != alt:
-                    model = alt
-                    url = (
-                        f"https://generativelanguage.googleapis.com/v1beta/models/"
-                        f"{model}:generateContent?key={api_key}"
-                    )
-                    continue
-            raise RuntimeError(f"Gemini API error {exc.code}: {err[:300]}") from exc
-    else:
-        raise RuntimeError(f"Gemini API failed: {(last_error or '')[:300]}")
+
+    if body is None:
+        raise RuntimeError(
+            "All Gemini API keys failed. "
+            + " | ".join(errors[:4])
+        )
 
     try:
         content = body["candidates"][0]["content"]["parts"][0]["text"]
@@ -216,7 +263,7 @@ def scan_with_gemini(image_path):
         "bounding_boxes": [],
         "raw_results": [],
         "medicine_info": medicine_info,
-        "backend": f"gemini:{model}",
+        "backend": f"gemini:{used_model}:key{used_key_index + 1}",
     }
 
 
